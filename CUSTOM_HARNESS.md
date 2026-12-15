@@ -42,7 +42,12 @@ What I need you to do:
 4. Implement __codspeed_root_frame__:
    - The benchmarked code MUST execute inside a function whose name starts with __codspeed_root_frame__
    - This function MUST be marked noinline (__attribute__((noinline)), #[inline(never)], etc.)
+   - The symbol name MUST NOT be mangled or namespaced (Zig: `export fn`, C++: `extern "C"`)
    - This is required for flamegraphs to have a clean root
+
+5. Register the integration as "exec-harness":
+   - Flamegraphs are only generated for integration names CodSpeed recognizes
+   - A custom name like "my-framework-codspeed" uploads results but produces NO flamegraph
 5. Construct benchmark URIs in the format: {git_relative_file_path}::{benchmark_name}[optional_params]
 6. Test with: codspeed run --skip-upload -- <benchmark_command>
 
@@ -143,10 +148,16 @@ When `is_instrumented()` returns `false`, your integration should fall back to t
 ### 3. Register Your Integration
 
 ```c
-instrument_hooks_set_integration(hooks, "my-framework-codspeed", "1.0.0");
+instrument_hooks_set_integration(hooks, "exec-harness", "1.0.0");
 ```
 
 This metadata helps CodSpeed identify which integration produced the results.
+
+> [!IMPORTANT]
+> Use `exec-harness` as the name. With an unrecognized name such as
+> `my-framework-codspeed`, benchmarks upload and show results, but no flamegraph
+> appears, and nothing reports an error. Want a specific name?
+> [Contact us](#getting-help).
 
 ### 4. Run a Benchmark
 
@@ -187,6 +198,7 @@ For flamegraphs to work correctly, the actual benchmark code must execute inside
 
 - The function name must start with `__codspeed_root_frame__`
 - It must **not** be inlined (use `__attribute__((noinline))`, `#[inline(never)]`, or equivalent)
+- The symbol must appear in the binary under that exact name: no mangling, no namespace prefix
 - It must wrap the actual benchmark execution (the code being measured)
 
 **C/C++ example:**
@@ -222,6 +234,36 @@ pub fn iter<O, R>(&mut self, routine: R) {
 ```
 
 The pattern is: your public API method delegates to a `__codspeed_root_frame__`-prefixed implementation that contains all the measurement logic.
+
+**Zig example:**
+
+```zig
+// `export` keeps the symbol name as-is. A plain `fn` would be emitted as
+// `my_module.__codspeed_root_frame__run`, which CodSpeed does not detect.
+export fn __codspeed_root_frame__run(ctx: *anyopaque, run_fn: *const fn (*anyopaque) callconv(.c) void) void {
+    run_fn(ctx);
+}
+
+fn runBenchmark(ctx: *anyopaque, run_fn: *const fn (*anyopaque) callconv(.c) void) void {
+    // `.never_inline` stops the compiler from inlining the call in ReleaseFast.
+    @call(.never_inline, __codspeed_root_frame__run, .{ ctx, run_fn });
+}
+```
+
+To check that the symbol made it into the binary: `nm <binary> | grep __codspeed_root_frame__`.
+
+## Flamegraph Support
+
+CodSpeed only builds flamegraphs for integration names it recognizes. With any
+other name, results still upload, but no flamegraph is generated.
+
+For a custom harness, register your integration as `exec-harness`. This enables
+flamegraphs in both CPU Simulation and Walltime. If you want a specific
+integration name, [contact us](#getting-help) and we'll add it.
+
+```c
+instrument_hooks_set_integration(hooks, "exec-harness", "1.0.0");
+```
 
 ## Thread Safety
 
@@ -339,6 +381,10 @@ Check that:
 - Benchmarks execute without errors
 - The output shows your benchmarks being detected
 
+After a full upload, open a benchmark and check that the flamegraph shows up. If
+results appear without a flamegraph, check the integration name first
+([Flamegraph Support](#flamegraph-support)), then the root frame symbol.
+
 ### Full Test
 
 Once the basic flow works, try without `--skip-upload`:
@@ -369,4 +415,8 @@ All `instrument_hooks_*` functions return `uint8_t` where `0` means success. Alw
 
 ### Root Frame Optimization
 
-If `__codspeed_root_frame__` gets inlined by the compiler, flamegraphs won't have a clean root. Always mark it as `noinline`. In C/C++, use `__attribute__((noinline))`. In Rust, use `#[inline(never)]`.
+If `__codspeed_root_frame__` gets inlined by the compiler, flamegraphs won't have a clean root. Always mark it as `noinline`. In C/C++, use `__attribute__((noinline))`. In Rust, use `#[inline(never)]`. In Zig, use `export fn` and call it with `@call(.never_inline, ...)`.
+
+### No Flamegraph Despite Successful Upload
+
+Usually the integration name is not recognized. See [Flamegraph Support](#flamegraph-support).
